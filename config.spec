@@ -29,6 +29,11 @@ properties:
   imu:
     type: object
     description: Measured mounting rotation, north correction, yaw uncertainty, timeout and confirmations. See configuration.py.
+    properties:
+      course_heading:
+        type: boolean
+        default: false
+        description: Use the compass at startup, with gyro propagation and GNSS motion aiding afterward. Legacy requires at least one second of continuous RTK Fix for course aiding.
   publish_imu_tf:
     type: boolean
     default: false

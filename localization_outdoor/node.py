@@ -241,11 +241,21 @@ class Localizer(Node):
             },
             "heading": {
                 "ready": e.heading_ready(now),
-                "source": "eskf_gyro_magnetic" if fused else "imu_primitive",
-                "body_yaw_enu_rad": sample["map_pose"]["yaw"] if fused and sample else e.imu.get("body_yaw_enu_rad"),
+                "source": (
+                    "eskf_gyro_magnetic" if fused
+                    else "gyro_with_rtk_course" if e.course_heading else "imu_primitive"
+                ),
+                "body_yaw_enu_rad": (
+                    sample["map_pose"]["yaw"] if sample else None
+                ) if not fused and e.course_heading else (
+                    sample["map_pose"]["yaw"] if fused and sample else e.imu.get("body_yaw_enu_rad")
+                ),
                 "angle_age_s": None
                 if "imu" not in self.inputs.values
                 else now - self.inputs.values["imu"][1],
+                "rtk_course_age_s": now - e.course_correction_at
+                if not fused and e.course_correction_at is not None
+                else None,
             },
             "feedback": {
                 "ready": e.feedback_ready(now),

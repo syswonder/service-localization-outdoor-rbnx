@@ -87,11 +87,13 @@ class Inputs:
         self.engine.grade = None
         self.engine.velocity_valid = False
         self.engine.stable_since = None
+        self.engine.fixed_since = None
 
     def step(self, now):
         c = self.config
         t = max(c["sensor_timeout_s"], c["fusion"]["history_s"]) if c["estimator_mode"] == "eskf" else c["sensor_timeout_s"]
         e = self.engine
+        fused = c["estimator_mode"] == "eskf"
         fix = self.fresh("gnss_fix", now, t)
         rtk = self.fresh("rtk_status", now, t)
         velocity = self.fresh("gnss_velocity", now, t)
@@ -227,6 +229,7 @@ class Inputs:
                     body_rate = float((rotation @ raw)[2])
             if (
                 imu is not None
+                and (fused or not e.course_heading or not e.initialized)
                 and status
                 and status.get("valid") is True
                 and imu.orientation_covariance[0] != -1
@@ -249,7 +252,6 @@ class Inputs:
                         math.atan2(world_body[1, 0], world_body[0, 0])
                         - c["imu"]["magnetic_declination_rad"]
                     )
-        fused = c["estimator_mode"] == "eskf"
         # A fixed RTK solution plus a usable magnetic heading is enough to
         # initialise; per-boot heading confirmation was removed (2026-11-13).
         ready = body_yaw is not None

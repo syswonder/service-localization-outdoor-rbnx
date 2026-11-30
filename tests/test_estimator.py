@@ -1,3 +1,5 @@
+import math
+
 import pytest
 from localization_outdoor.inputs import Inputs
 from test_inputs import config, feed, header
@@ -61,3 +63,57 @@ def test_independent_ros_angle_and_gyro_receive_stamps_can_initialize():
     }
     engine.update_imu(observation, 10.002)
     assert engine.initialized and engine.feedback_ready(10.002)
+
+
+def test_legacy_course_uses_compass_only_at_initialization():
+    c = config()
+    c["imu"]["course_heading"] = True
+    data = Inputs(c)
+    feed(data, 10.0)
+    feed(data, 10.2, "120000.20")
+    engine = data.engine
+    observation = dict(
+        ready=True, angle_at=10.3, gyro_at=10.3,
+        body_yaw_enu_rad=2.0, body_yaw_rate_rps=0.2,
+    )
+    engine.update_imu(observation, 10.3)
+    assert engine.ready(10.3)
+    assert engine.sample(10.3)["map_pose"]["yaw"] == pytest.approx(0.01)
+    engine.update_imu(dict(gyro_at=10.4, body_yaw_rate_rps=0.2), 10.4)
+    assert engine.ready(10.4)
+    assert engine.sample(10.4)["odom_pose"]["yaw"] == pytest.approx(0.03)
+    engine.update_imu({**observation, "gyro_at": 11.0, "angle_at": 11.0}, 11.0)
+    assert engine.fault == "gyro_gap_reinitialize_required"
+    assert engine.sample(11.0) is None
+
+
+def test_legacy_course_aiding_requires_continuous_fix_and_a_new_epoch():
+    c = config()
+    c["imu"]["course_heading"] = True
+    data = Inputs(c)
+    feed(data, 10.0)
+    engine = data.engine
+    original = dict(engine.fix)
+
+    def update(tick, fixed, *, new_fix=True):
+        now = 10 + tick / 10
+        if new_fix:
+            engine.update_fix(
+                dict(original, tow_ms=original["tow_ms"]+tick*100,
+                     fixed=fixed, float=not fixed, gga_quality=4 if fixed else 5,
+                     vel_e_mps=1.0, vel_n_mps=0.4, speed_accuracy_mps=0.03),
+                now,
+            )
+        engine.update_imu(dict(gyro_at=now, body_yaw_rate_rps=0.0), now)
+
+    for tick in range(1, 6):
+        update(tick, True)
+    update(6, False)
+    for tick in range(7, 17):
+        update(tick, True)
+    assert engine.yaw == pytest.approx(0.0)
+    update(17, True)
+    corrected = engine.yaw
+    assert 0.0 < corrected <= math.radians(3.0)*0.1 + 1e-12
+    update(18, True, new_fix=False)
+    assert engine.yaw == pytest.approx(corrected)

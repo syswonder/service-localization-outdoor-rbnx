@@ -86,6 +86,16 @@ rbnx boot -f robonix_manifest.yaml
 
 Deploy with `require_map_reference: true` and an unbound placeholder origin. The worker emits status but no odometry or TF until Scene supplies `map_id`, `map_version` and the saved map origin through Driver INIT, then ACTIVATE. Changed configuration restarts the worker. Loading a Beijing map therefore uses its own origin; no Hangzhou bundle is required. Navigation checks the live reference before accepting a route.
 
+## Ranger 平地航向
+
+在 `estimator_mode: legacy` 下启用 `imu.course_heading: true`。每次定位进程首次对准使用
+指南针，随后由陀螺仪积分更新航向。连续收到有效 RTK Fix 满约 1 秒后，定位在
+满足前向行驶、测速精度及转速条件时，使用去除天线杆臂转动速度后的 GNSS 地速方向
+逐步修正航向。修正每个 GNSS 历元最多一次，速率上限为 3°/s。Float、低速、
+急转或航迹方向与估计航向分歧过大时均跳过修正。此模式用于沿车体纵轴前进的导航，
+使用横移或蟹行的部署应保持关闭。陀螺仪采样间隔超过 0.5 秒后该模式暂停输出，
+并要求重新初始化定位进程。该选项默认关闭，可在隔离试验中启用。
+
 ## RTK＋惯导融合
 
 部署设 `estimator_mode: eskf`，IMU 原语设 `device_profile: inertial` 和 `serial.baud: 115200`。
