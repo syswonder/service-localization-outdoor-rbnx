@@ -63,3 +63,8 @@ properties:
   fusion:
     type: object
     description: Static initialization (5s), replay history (at most 2s), IMU position in base axes, noise densities/bias random walks and navigation uncertainty limits; see configuration.py.
+    properties:
+      auto_heading_calibration:
+        type: boolean
+        default: false
+        description: Learn an IMU yaw offset from fixed RTK displacement and reuse the saved offset on startup.

@@ -164,3 +164,18 @@ def test_reported_pvt_accuracy_does_not_need_a_fabricated_deployment_bound():
     feed(d,10.,receiver_accuracy=.02)
     feed(d,10.2,receiver_accuracy=.02)
     assert d.engine.ready(10.2) and d.engine.fix['speed_accuracy_mps']==.02
+
+
+def test_display_telemetry_uses_measured_accuracy_and_fresh_imu_angle():
+    data = Inputs(config())
+    feed(data, 10.)
+    imu = data.values['imu'][0]
+    imu.orientation.z, imu.orientation.w = math.sin(math.pi/4), math.cos(math.pi/4)
+    assert data.imu_diagnostics(10.1)['yaw_deg'] == pytest.approx(90.)
+    assert data.rtk_diagnostics(10.1)['horizontal_accuracy_m'] == pytest.approx(.1)
+    imu.orientation_covariance[0] = -1
+    assert data.imu_diagnostics(10.1)['yaw_deg'] is None
+    data.values['gnss_fix'][0].position_covariance_type = 0
+    assert data.rtk_diagnostics(10.1)['horizontal_accuracy_m'] is None
+    assert data.imu_diagnostics(20.)['yaw_deg'] is None
+    assert data.rtk_diagnostics(20.)['state'] == 'STALE'

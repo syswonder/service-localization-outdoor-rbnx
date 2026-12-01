@@ -158,7 +158,9 @@ class ErrorStateFilter:
         elif kind == 'coast':
             s.stationary_since = None
         elif kind == "heading":
-            observed, variance = data
+            observed, variance = data[:2]
+            if len(data) == 3 and data[2]:
+                s.R = exp_rotation(np.array([0.0, 0.0, data[2]])) @ s.R
             # Only use magnetic yaw; gyro carries roll/pitch dynamically.
             yaw = math.atan2(s.R[1, 0], s.R[0, 0])
             error = math.atan2(math.sin(observed - yaw), math.cos(observed - yaw))

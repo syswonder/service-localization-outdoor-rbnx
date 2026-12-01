@@ -5,6 +5,7 @@ import math
 import numpy as np
 from .eskf import ErrorStateFilter, State, exp_rotation, yaw_jacobian
 from .geometry import enu, wrap
+from .heading_calibration import HeadingCalibration, MAX_FIX_IMU_SKEW_S
 from .quality import fix_grade
 
 IMU_GAP_S = .15
@@ -13,6 +14,9 @@ class FusionFeedback:
     def __init__(self, anchor, config):
         self.anchor, self.config = anchor, config
         self.options = config["fusion"]
+        self.heading_calibration = (
+            HeadingCalibration(config) if self.options.get("auto_heading_calibration") else None
+        )
         self.filter = None
         self.initialized = False
         self.fix = None
@@ -58,6 +62,8 @@ class FusionFeedback:
         return "inertial"
 
     def invalidate_gnss(self, reason):
+        if self.heading_calibration is not None:
+            self.heading_calibration.reset_segment()
         if self.filter is not None and self.gnss_usable:
             self.filter.insert(self.filter.state.t, "gnss_invalid", None)
         self.gnss_usable = False
@@ -120,20 +126,38 @@ class FusionFeedback:
     def update_imu(self, observation, now):
         self.imu = dict(observation)
         at = observation.get("angle_at", -math.inf)
+        calibration = self.heading_calibration
+        if calibration is not None and self.initialized:
+            if not (self.gnss_usable and self.fix["fixed"] and observation.get("ready")):
+                calibration.reset_segment()
+            elif (
+                0 <= now - self.fix_at < self.config["sensor_timeout_s"]
+                and abs(at - self.fix_at) <= MAX_FIX_IMU_SKEW_S
+                and (calibration.last_fix_at is None or self.fix_at > calibration.last_fix_at)
+            ):
+                position = enu(self.fix["latitude"], self.fix["longitude"], self.anchor)
+                calibration.observe(
+                    position, self.fix["hacc_m"], observation["body_yaw_enu_rad"],
+                    self.fix_at, self.config["sensor_timeout_s"],
+                )
         if (
             self.filter
             and observation.get("ready")
             and self.last_heading_at < at
             and now - at < self.config["imu"]["timeout_s"]
+            and at >= self.filter.base.t
         ):
+            yaw = observation["body_yaw_enu_rad"]
+            variance = math.radians(self.config["imu"]["yaw_std_deg"]) ** 2
+            heading = (yaw, variance)
+            if calibration is not None:
+                adjustment = calibration.advance(at - self.last_heading_at)
+                heading = (wrap(yaw + calibration.applied), variance, adjustment)
             self.pending.append(
                 (
                     at,
                     "heading",
-                    (
-                        observation["body_yaw_enu_rad"],
-                        math.radians(self.config["imu"]["yaw_std_deg"]) ** 2,
-                    ),
+                    heading,
                 )
             )
             self.last_heading_at = at
@@ -142,6 +166,8 @@ class FusionFeedback:
         return bool(self.feedback_ready(now))
 
     def reset_gap(self, reason):
+        if self.heading_calibration is not None:
+            self.heading_calibration.reset_segment()
         self.filter = None
         self.initialized = False
         self.output = None
@@ -278,6 +304,10 @@ class FusionFeedback:
             self.window.clear()
             return
         R = np.asarray(rotation)
+        if self.heading_calibration is not None:
+            calibration = self.heading_calibration
+            calibration.applied = calibration.target
+            R = exp_rotation(np.array([0.0, 0.0, calibration.applied])) @ R
         bg = np.mean([row[2] for row in self.window], axis=0)
         ba = samples.mean(axis=0) - R.T @ np.array([0.0, 0.0, 9.80665])
         arm = np.r_[c["antenna_xy_m"], 0.0] - np.asarray(o["imu_xyz_m"])
@@ -477,4 +507,7 @@ class FusionFeedback:
             "imu_degraded": self.imu_degraded,
             "heading_source": ("gnss_course" if self.bridge_heading_at > self.last_heading_at
                                else "held_imu" if self.imu_degraded else "imu"),
+            "heading_calibration": (
+                self.heading_calibration.diagnostics() if self.heading_calibration is not None else None
+            ),
         }

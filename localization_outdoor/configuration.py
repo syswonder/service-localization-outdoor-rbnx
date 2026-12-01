@@ -13,6 +13,7 @@ FUSION_DEFAULTS = {
     "gyro_bias_walk": 0.0005, "accel_bias_walk": 0.005,
     "max_horizontal_2sigma_m": 3.0, "max_yaw_2sigma_deg": 30.0,
     "imu_xyz_m": [0.0, 0.0, 0.0],
+    "auto_heading_calibration": False,
 }
 
 DEFAULTS = {
@@ -175,7 +176,10 @@ def validate(raw):
     if set(f)-FUSION_DEFAULTS.keys():
         raise ValueError("Unknown fusion configuration")
     for key in FUSION_DEFAULTS:
-        if key != "imu_xyz_m" and (not finite(f[key]) or f[key] <= 0):
+        if key == "auto_heading_calibration":
+            if not isinstance(f[key], bool):
+                raise ValueError("Invalid fusion parameter: " + key)
+        elif key != "imu_xyz_m" and (not finite(f[key]) or f[key] <= 0):
             raise ValueError("Invalid fusion parameter: " + key)
     if not isinstance(f["imu_xyz_m"], list) or len(f["imu_xyz_m"]) != 3 or not all(finite(v) for v in f["imu_xyz_m"]):
         raise ValueError("Invalid IMU translation")

@@ -37,7 +37,33 @@ class Inputs:
     def imu_diagnostics(self, now):
         status = self.fresh('imu_status', now, self.config['sensor_timeout_s'])
         connected = status.get('serial_connected') if status else None
-        return self.imu_health.snapshot(now, self.imu_stamps(), connected)
+        result = self.imu_health.snapshot(now, self.imu_stamps(), connected)
+        imu = self.fresh('imu', now, self.config['imu']['timeout_s'])
+        yaw = None
+        if imu is not None and imu.orientation_covariance[0] != -1:
+            q = imu.orientation
+            norm = sum(v*v for v in (q.x, q.y, q.z, q.w))
+            if math.isfinite(norm) and abs(norm-1) < .05:
+                rotation = quaternion_matrix(q.x/math.sqrt(norm), q.y/math.sqrt(norm),
+                                             q.z/math.sqrt(norm), q.w/math.sqrt(norm))
+                yaw = math.degrees(math.atan2(rotation[1, 0], rotation[0, 0]))
+        return {**result, 'yaw_deg': yaw}
+
+    def rtk_diagnostics(self, now):
+        status = self.fresh('rtk_status', now)
+        if status is None:
+            return {'state': 'STALE', 'horizontal_accuracy_m': None}
+        fix = self.fresh('gnss_fix', now)
+        accuracy = None
+        if fix is not None and fix.status.status >= 0 and fix.position_covariance_type != 0:
+            covariance = fix.position_covariance
+            if all(math.isfinite(covariance[i]) and covariance[i] > 0 for i in (0, 4)):
+                accuracy = math.sqrt(max(covariance[0], covariance[4]))
+        return {**{key: status.get(key) for key in (
+            'state', 'receiver_quality', 'satellites', 'hdop', 'differential_age_s',
+            'position_covariance_source', 'fix_age_s', 'measurement_age_s')},
+            'horizontal_accuracy_m': accuracy}
+
 
     def put(self, role, message, now, ros_now):
         stamp = seconds(message.header.stamp) if hasattr(message, "header") else ros_now

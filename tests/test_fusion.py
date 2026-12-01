@@ -56,6 +56,48 @@ def heading(e, t, R=None):
     )
 
 
+def test_auto_heading_learns_at_low_speed_and_reuses_offset_on_restart(tmp_path):
+    settings = engine().config
+    settings["fusion"]["auto_heading_calibration"] = True
+    settings["run_dir"] = str(tmp_path)
+    estimator = FusionFeedback(settings["origin"], settings)
+    bias = math.radians(-25)
+    raw_rotation = exp_rotation(np.array([0.0, 0.0, bias]))
+
+    def sample(estimator, stamp, position, speed, rotation):
+        observation = fix(stamp, x=position)
+        observation["vel_e_mps"] = speed
+        estimator.update_fix(observation, stamp)
+        heading(estimator, stamp, rotation)
+        estimator.raw([0, 0, 9.80665], [0, 0, 0], stamp)
+
+    for index in range(4):
+        sample(estimator, 10 + index * 0.1, 0.0, 0.0, raw_rotation)
+    assert estimator.output["map_pose"]["yaw"] == pytest.approx(bias)
+    previous_offset = 0.0
+    for index in range(1, 761):
+        elapsed = index * 0.1
+        sample(estimator, 10.3 + elapsed, 0.04 * elapsed, 0.04, raw_rotation)
+        applied = estimator.heading_calibration.applied
+        assert applied - previous_offset <= math.radians(0.5) + 1e-8
+        previous_offset = applied
+    assert estimator.heading_calibration.target == pytest.approx(-bias, abs=2e-5)
+    assert estimator.heading_calibration.saved
+    assert estimator.output["map_pose"]["yaw"] == pytest.approx(0.0, abs=0.04)
+    assert estimator.output["odom_pose"]["yaw"] == pytest.approx(0.0, abs=0.04)
+
+    restarted = FusionFeedback(settings["origin"], settings)
+    new_direction = math.radians(80)
+    new_rotation = exp_rotation(np.array([0.0, 0.0, bias + new_direction]))
+    for index in range(4):
+        sample(restarted, 100 + index * 0.1, 0.0, 0.0, new_rotation)
+    assert restarted.output["map_pose"]["yaw"] == pytest.approx(new_direction, abs=2e-5)
+    assert restarted.heading_calibration.confirmations == 0
+    settings["imu"]["magnetic_declination_rad"] += 0.01
+    changed_reference = FusionFeedback(settings["origin"], settings)
+    assert changed_reference.heading_calibration.target == 0.0
+
+
 def initialized(R=None):
     e = engine()
     R = np.eye(3) if R is None else R
@@ -486,3 +528,18 @@ def test_invalid_imu_packet_does_not_refresh_stream_or_reset_filter():
     e.update_fix(fix(11.,fixed=False),11.)
     e.check_timeout(11.)
     assert e.ready(11.) and e.gap_recoveries == 0
+
+
+@pytest.mark.parametrize('yaw', [0., math.pi/2, math.pi])
+def test_rear_antenna_offset_places_body_center_forward_of_fix(yaw):
+    estimator = engine()
+    estimator.config['antenna_xy_m'] = [-.11, 0.]
+    rotation = exp_rotation(np.array([0., 0., yaw]))
+    for i in range(4):
+        t = 10. + i*.1
+        estimator.update_fix(fix(t), t)
+        heading(estimator, t, rotation)
+        estimator.raw([0., 0., 9.80665], [0., 0., 0.], t)
+    pose = estimator.output['map_pose']
+    assert pose['x'] == pytest.approx(.11*math.cos(yaw), abs=1e-5)
+    assert pose['y'] == pytest.approx(.11*math.sin(yaw), abs=1e-5)

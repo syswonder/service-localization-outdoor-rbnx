@@ -107,6 +107,11 @@ Deploy with `require_map_reference: true` and an unbound placeholder origin. The
 IMU 位置用 `fusion.imu_xyz_m`（base_link 坐标中的三维米值），天线沿用 `antenna_xy_m`。
 第一版不使用 GNSS 高程或气压，不声称楼层定位；旧地图无需迁移。
 
+`fusion.auto_heading_calibration` 启用后，定位服务用固定解的原始 RTK 位置拟合行进方向。
+每段净位移需达到 1.2 米和报告水平误差的 8 倍中的较大值。轨迹接近直行且两段偏差相差不超过 12° 时，服务以最多 5°/秒加入补偿。
+校准没有最低速度。确认的偏差保存在 `run_dir/heading_calibration.json`，启动时加到当时的 IMU 航向上。
+`fusion.heading_calibration` 状态提供当前补偿、目标补偿、确认次数和保存结果。
+
 导航水平速度只取 ENU 水平分量并按航向转换，避免机身倾斜时把竖直漂移混入前进速度。
 速度误差与 ROS Odometry 使用同一套水平误差传播，包含航向和安装偏移的影响。
 RTK 测速、角速度和加速度共同确认静止后，按 `fusion.stationary_s` 等待并每 0.5 秒

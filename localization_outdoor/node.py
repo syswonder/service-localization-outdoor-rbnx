@@ -224,6 +224,7 @@ class Localizer(Node):
             },
             "grade": e.grade,
             "imu_stream": self.inputs.imu_diagnostics(now),
+            "rtk": self.inputs.rtk_diagnostics(now),
             "fault": ("Load an outdoor map to bind localization" if not bound else None) or e.fault
             or (None if ready else self.inputs.reason or "localization_unready"),
             "ownership_conflict": self.conflict,

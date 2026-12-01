@@ -93,6 +93,7 @@ def init(raw):
             )
         ).resolve()
         run.mkdir(parents=True, exist_ok=True)
+        config["run_dir"] = str(run)
         import socket
 
         with socket.socket() as probe:
