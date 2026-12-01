@@ -5,6 +5,24 @@ from localization_outdoor.inputs import Inputs
 from test_inputs import config, feed, header
 
 
+@pytest.mark.parametrize('yaw', [0., math.pi/2, math.pi])
+def test_direct_rtk_position_has_no_heading_compensation_or_extrapolation(yaw):
+    c = config()
+    c.update(estimator_mode='rtk', antenna_xy_m=[-.11, 0.])
+    data = Inputs(c)
+    feed(data, 10., speed=1.)
+    feed(data, 10.2, '120000.20', speed=1.)
+    e = data.engine
+    e.output = None
+    e.update_imu({'ready':True, 'body_yaw_enu_rad':yaw,
+                  'body_yaw_rate_rps':0., 'angle_at':10.21,
+                  'gyro_at':10.21}, 10.21)
+    assert e.output['map_pose']['yaw'] == pytest.approx(yaw)
+    assert e.output['map_pose']['x'] == pytest.approx(0.)
+    assert e.output['map_pose']['y'] == pytest.approx(0.)
+    assert e.output['prediction_s'] == 0.
+
+
 @pytest.mark.parametrize('accuracy', [.128, 1., 10.])
 def test_receiver_speed_uncertainty_is_not_a_readiness_threshold(accuracy):
     c = config()

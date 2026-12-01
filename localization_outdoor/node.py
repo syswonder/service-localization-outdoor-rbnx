@@ -10,6 +10,7 @@ from pathlib import Path
 import signal
 import threading
 import time
+import queue
 
 import rclpy
 from rclpy.node import Node
@@ -88,6 +89,7 @@ class Localizer(Node):
                 lambda m, r=role: self.receive(r, m),
                 QoSProfile(depth=500, reliability=ReliabilityPolicy.BEST_EFFORT) if role == "inertial" else qos_profile_sensor_data,
             )
+        self.heading_requests = queue.Queue()
         self.create_timer(0.02, self.tick)
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -104,6 +106,27 @@ class Localizer(Node):
                 self.wfile.write(data)
 
             def do_POST(self):
+                if self.path == '/heading-calibration':
+                    try:
+                        size = int(self.headers.get('Content-Length', '0'))
+                        if not 0 < size <= 65536:
+                            raise ValueError('Invalid request size')
+                        item = dict(payload=json.loads(self.rfile.read(size)), event=threading.Event())
+                        owner.heading_requests.put(item)
+                        if not item['event'].wait(3):
+                            item['canceled'] = True
+                            raise ValueError('航向保存超时，请检查定位服务')
+                        if item.get('error'):
+                            raise ValueError(item['error'])
+                        data = json.dumps(item['result'], allow_nan=False).encode()
+                        self.send_response(200)
+                    except (ValueError, TypeError, KeyError) as error:
+                        data = json.dumps({'ok':False, 'error':str(error)}).encode()
+                        self.send_response(400)
+                    self.send_header('Content-Type', 'application/json')
+                    self.end_headers()
+                    self.wfile.write(data)
+                    return
                 if self.path != "/active":
                     self.send_error(404)
                     return
@@ -207,6 +230,11 @@ class Localizer(Node):
         return {
             "status_stamp_s": self.get_clock().now().nanoseconds/1e9,
             "estimator_mode": c["estimator_mode"],
+            "heading_calibration": {
+                "enabled": c['estimator_mode'] == 'rtk' and c['fusion']['auto_heading_calibration'],
+                "offset_rad": getattr(e, 'heading_offset', 0.),
+                "path": str(Path(c['run_dir'])/'heading_calibration.json'),
+            },
             "estimate_valid": bool(sample),
             "fusion": fusion,
             "ready": bool(ready),
@@ -218,7 +246,7 @@ class Localizer(Node):
                 "origin_wgs84": dict(c["origin"]) if bound else None,
                 "map_id": c.get("map_id"),
                 "version": c.get("map_version"),
-                "reference_point": "base_link",
+                "reference_point": "gnss_antenna" if c["estimator_mode"] == "rtk" else "base_link",
                 "map_offset_xy_m": list(c["map_offset_xy_m"]),
                 "antenna_xy_m": list(c["antenna_xy_m"]),
             },
@@ -279,7 +307,7 @@ class Localizer(Node):
                 "sample_id": format(sample["stamp"], ".9f"),
                 "map_pose": dict(sample["map_pose"]),
                 "odom_pose": dict(sample["odom_pose"]),
-                "reference_point": "base_link",
+                "reference_point": "gnss_antenna" if c["estimator_mode"] == "rtk" else "base_link",
                 "local_frame": "odom",
                 "global_frame": "map",
             } if sample and ready else None,
@@ -290,6 +318,17 @@ class Localizer(Node):
 
     def tick(self):
         now = time.monotonic()
+        while not self.heading_requests.empty():
+            item = self.heading_requests.get_nowait()
+            try:
+                from .heading_calibration import apply_manual_heading
+                if item.get('canceled'):
+                    continue
+                item['result'] = apply_manual_heading(self.config, self.inputs.engine, item['payload'])
+            except (ValueError, TypeError, KeyError, OSError) as error:
+                item['error'] = str(error)
+            finally:
+                item['event'].set()
         self.inputs.imu_health.update(now, self.inputs.imu_stamps())
         if self.config["require_map_reference"] and not self.config.get("map_id"):
             self.status_pub.publish(String(data=json.dumps(self.snapshot(), allow_nan=False)))

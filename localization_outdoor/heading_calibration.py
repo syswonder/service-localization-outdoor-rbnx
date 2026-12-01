@@ -23,6 +23,32 @@ MAX_FIX_IMU_SKEW_S = 0.35
 MAX_LATERAL_FRACTION = 0.12
 
 
+def apply_manual_heading(config, engine, payload):
+    """Save first, then re-anchor the stopped RTK estimator's heading."""
+    offset, old = payload['offset_rad'], payload['old_offset_rad']
+    if (config['estimator_mode'] != 'rtk' or engine.fault
+            or not config['fusion']['auto_heading_calibration']):
+        raise ValueError('当前定位模式无法应用手动航向校准')
+    if any(type(v) not in (int,float) or not math.isfinite(v) for v in (offset, old)):
+        raise ValueError('Invalid heading offset')
+    if abs(wrap(engine.heading_offset-old)) > 1e-6:
+        raise ValueError('航向配置已改变，请重新校准')
+    calibration = HeadingCalibration(config)
+    calibration.target = wrap(offset)
+    calibration.saved = False
+    calibration.survey = {k:payload[k] for k in ('start', 'end', 'points', 'course_deg',
+                          'mean_heading_deg', 'distance_m', 'lateral_rms_m', 'samples',
+                          'completed_at') if k in payload}
+    # Reject malformed records before the atomic replacement of the old file.
+    json.dumps(calibration.survey, allow_nan=False)
+    calibration.save()
+    if not calibration.saved:
+        raise ValueError(calibration.storage_error or '航向配置保存失败')
+    engine.heading_offset = calibration.target
+    engine.initialized, engine.output, engine.last_gyro_at, engine.last_velocity = False, None, None, None
+    return dict(ok=True, offset_rad=engine.heading_offset, path=str(calibration.path))
+
+
 class HeadingCalibration:
     def __init__(self, config):
         imu = config["imu"]
@@ -72,7 +98,10 @@ class HeadingCalibration:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             with NamedTemporaryFile(mode="w", dir=self.path.parent, delete=False) as file:
                 temporary = Path(file.name)
-                json.dump({"identity": self.identity, "offset_rad": self.target}, file)
+                record = {"identity": self.identity, "offset_rad": self.target}
+                if hasattr(self, 'survey'):
+                    record['survey'] = self.survey
+                json.dump(record, file, allow_nan=False)
             temporary.replace(self.path)
             self.saved = True
             self.storage_error = None

@@ -1,8 +1,9 @@
 """RTK position/receiver ground velocity + measured IMU yaw/rate; no external odometry input.
 
 Local pose integrates receiver ground velocity velocity and gyro only. Global pose is the latest
-accepted GNSS position, short-extrapolated with receiver ground velocity and corrected for the
-antenna arm. Their transform separates GNSS corrections from continuous odom.
+accepted GNSS position. Legacy mode extrapolates receiver ground velocity and corrects the
+antenna arm; rtk mode reports the antenna fix directly. Their transform separates GNSS
+corrections from continuous odom.
 No accelerometer integration or commanded-velocity feedback is used.
 """
 
@@ -10,6 +11,7 @@ import math
 
 from .geometry import enu, wrap
 from .quality import fix_grade
+from .heading_calibration import HeadingCalibration
 
 
 def rotate(x, y, angle):
@@ -20,6 +22,10 @@ def rotate(x, y, angle):
 class RtkImuFeedback:
     def __init__(self, anchor, config):
         self.anchor, self.config = anchor, config
+        # Reuse the saved heading calibration without coupling it to position.
+        self.heading_offset = (HeadingCalibration(config).target
+                               if config['estimator_mode'] == 'rtk'
+                               and config['fusion'].get('auto_heading_calibration') else 0.0)
         self.fix = None
         self.grade = None
         self.fix_at = -math.inf
@@ -156,6 +162,9 @@ class RtkImuFeedback:
         )
 
     def update_imu(self, observation, now):
+        if observation.get('body_yaw_enu_rad') is not None and self.heading_offset:
+            observation = {**observation, 'body_yaw_enu_rad':
+                           wrap(observation['body_yaw_enu_rad'] + self.heading_offset)}
         self.imu = dict(observation)
         if observation.get("fault"):
             self.fault = observation["fault"]
@@ -225,6 +234,9 @@ class RtkImuFeedback:
             # Keep measured velocity/rate feedback for stopping, never global readiness.
             absolute_yaw = wrap(self.yaw + self.last_map_rotation)
         ax, ay = self.config["antenna_xy_m"]
+        direct_rtk = self.config["estimator_mode"] == "rtk"
+        if direct_rtk:
+            ax, ay = 0.0, 0.0
         arm_x, arm_y = rotate(ax, ay, absolute_yaw)
         ve, vn = self.antenna_velocity
         vx, vy = rotate(ve + rate * arm_y, vn - rate * arm_x, -absolute_yaw)
@@ -234,7 +246,9 @@ class RtkImuFeedback:
             self.x += 0.5 * (old[0] + local_velocity[0]) * dt
             self.y += 0.5 * (old[1] + local_velocity[1]) * dt
         self.last_velocity = local_velocity
-        prediction = t - self.fix_at
+        # Direct RTK reports the antenna fix without inertial position fusion,
+        # lever-arm compensation, or extrapolation between GNSS epochs.
+        prediction = 0.0 if direct_rtk else t - self.fix_at
         gx = (
             self.position[0]
             + ve * prediction

@@ -170,7 +170,7 @@ def validate(raw):
         raise ValueError("Unknown input role")
     if len(set(c["output_topics"].values())) != len(c["output_topics"]):
         raise ValueError("Output topics must be distinct")
-    if c["estimator_mode"] not in ("legacy", "eskf"):
+    if c["estimator_mode"] not in ("legacy", "eskf", "rtk"):
         raise ValueError("Unsupported estimator_mode")
     f = c["fusion"]
     if set(f)-FUSION_DEFAULTS.keys():
