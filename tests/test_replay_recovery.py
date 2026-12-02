@@ -1,5 +1,6 @@
 """A failed IMU replay invalidates localization instead of guessing motion."""
 import copy
+import queue
 from types import SimpleNamespace as S
 from unittest.mock import Mock
 
@@ -52,7 +53,8 @@ def test_expected_estimator_gap_keeps_node_alive_and_publishes_invalid_status():
           config={'require_map_reference': False}, active=True,
           get_logger=Mock(), odom=S(topic_name='/synthetic/odom'),
           count_publishers=lambda *_: 1, conflict=False,
-          status_pub=Mock(), snapshot=lambda: {'ready': e.ready(10.3)})
+          status_pub=Mock(), snapshot=lambda: {'ready': e.ready(10.3)},
+          heading_requests=queue.Queue())
     Localizer.tick(n)
     assert not e.initialized and e.output is None
     assert e.fault == 'inertial_continuity_lost'
