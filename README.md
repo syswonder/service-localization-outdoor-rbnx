@@ -26,7 +26,7 @@ primitive-wit-imu-rbnx ── Imu / gyro / status ──────────
 从 `provider_ids.gnss` 同一实例解析：
 
 - `robonix/primitive/gnss/fix`：NavSatFix，天线 WGS84 位置与接收机报告的协方差。
-- `robonix/primitive/gnss/rtk_status`：RTK 质量、GGA/RMC 时刻、数据龄期和关联消息时间戳。
+- `robonix/primitive/gnss/rtk_status_json`：G70 兼容状态，保留 RTK 质量、接收机历元、关联时间戳和 UBX 测速精度。
 - `robonix/primitive/gnss/velocity`：TwistStamped，ENU 水平地速，`gnss_enu` frame。
 
 从 `provider_ids.imu` 同一实例解析：

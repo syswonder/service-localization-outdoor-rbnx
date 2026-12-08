@@ -25,7 +25,7 @@ properties:
         x-provider: robonix/primitive/imu/imu
   topic_remap:
     type: object
-    description: Explicit test/legacy bindings for gnss_fix,rtk_status,gnss_velocity,imu,gyro,imu_status; otherwise resolved through Atlas.
+    description: Explicit ROS bindings for GNSS and IMU inputs. Atlas resolves the G70 JSON RTK stream by default.
   imu:
     type: object
     description: Measured mounting rotation, north correction, yaw uncertainty, timeout and confirmations. See configuration.py.

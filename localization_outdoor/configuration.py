@@ -58,7 +58,7 @@ DEFAULTS = {
 }
 CONTRACTS = {
     "gnss_fix": ("gnss", "robonix/primitive/gnss/fix"),
-    "rtk_status": ("gnss", "robonix/primitive/gnss/rtk_status"),
+    "rtk_status": ("gnss", "robonix/primitive/gnss/rtk_status_json"),
     "gnss_velocity": ("gnss", "robonix/primitive/gnss/velocity"),
     "imu": ("imu", "robonix/primitive/imu/imu"),
     "gyro": ("imu", "robonix/primitive/imu/angular_velocity"),
