@@ -26,7 +26,7 @@ primitive-wit-imu-rbnx ── Imu / gyro / status ──────────
 从 `provider_ids.gnss` 同一实例解析：
 
 - `robonix/primitive/gnss/fix`：NavSatFix，天线 WGS84 位置与接收机报告的协方差。
-- `robonix/primitive/gnss/rtk_status`：RTK 质量、GGA/RMC 时刻、数据龄期和关联消息时间戳。
+- `robonix/primitive/gnss/rtk_status` 使用中央 `gnss/msg/GnssStatus`，提供 RTK 解状态、定位和地速时间戳、接收机历元及测速精度。
 - `robonix/primitive/gnss/velocity`：TwistStamped，ENU 水平地速，`gnss_enu` frame。
 
 从 `provider_ids.imu` 同一实例解析：
@@ -73,7 +73,7 @@ rbnx build -f robonix_manifest.yaml
 rbnx boot -f robonix_manifest.yaml
 ```
 
-可用 `LOCALIZATION_PYTHON` 指定 ROS-compatible Python。依赖 Robonix API/codegen、NumPy、ROS 2 Humble，不生成自定义 ROS IDL overlay。start 只起 bridge，Driver INIT 解析 provider 并启动计算 worker；activate 允许就绪，不等于所有输入已满足质量要求。
+可用 `LOCALIZATION_PYTHON` 指定兼容 ROS 的 Python。依赖 Robonix API/codegen、NumPy、ROS 2 Humble 和 colcon。构建用 Robonix 中央契约生成 `gnss/msg/GnssStatus`。start 启动 bridge，Driver INIT 解析 provider 并启动计算 worker。activate 后仍需输入满足质量要求才会就绪。
 
 ## 验证
 

@@ -11,6 +11,19 @@ def seconds(stamp):
     return stamp.sec + stamp.nanosec / 1e9
 
 
+def stamp_key(stamp):
+    return stamp.sec, stamp.nanosec
+
+
+def enum_name(message, prefix, value, fallback):
+    return next((name.removeprefix(prefix) for name in dir(message)
+                 if name.startswith(prefix) and getattr(message, name) == value), fallback)
+
+
+def finite_or_none(value):
+    return value if math.isfinite(value) else None
+
+
 class Inputs:
     def __init__(self, config):
         self.config = config
@@ -25,8 +38,6 @@ class Inputs:
         self.imu_generation = None
         self.values = {}
         self.history = {"gnss_fix": {}, "gnss_velocity": {}}
-        self.last_epoch = None
-        self.day = 0
         self.reason = "waiting_for_primitive_data"
 
     def imu_stamps(self):
@@ -59,10 +70,16 @@ class Inputs:
             covariance = fix.position_covariance
             if all(math.isfinite(covariance[i]) and covariance[i] > 0 for i in (0, 4)):
                 accuracy = math.sqrt(max(covariance[0], covariance[4]))
-        return {**{key: status.get(key) for key in (
-            'state', 'receiver_quality', 'satellites', 'hdop', 'differential_age_s',
-            'position_covariance_source', 'fix_age_s', 'measurement_age_s')},
-            'horizontal_accuracy_m': accuracy}
+        return {
+            'state': enum_name(status, 'STATE_', status.state, 'UNKNOWN_QUALITY'),
+            'receiver_quality': status.receiver_quality if status.receiver_quality != status.QUALITY_UNKNOWN else None,
+            'satellites': status.satellites if status.satellites != status.SATELLITES_UNKNOWN else None,
+            'position_covariance_source': enum_name(
+                status, 'COVARIANCE_SOURCE_', status.position_covariance_source, 'UNKNOWN'),
+            **{key: finite_or_none(getattr(status, key)) for key in (
+                'hdop', 'differential_age_s', 'fix_age_s', 'measurement_age_s')},
+            'horizontal_accuracy_m': accuracy,
+        }
 
 
     def put(self, role, message, now, ros_now):
@@ -93,7 +110,7 @@ class Inputs:
             self.inertial_queue.append((message, now-max(0.0, age)))
         self.values[role] = (message, now - max(0.0, age))
         if role in self.history:
-            self.history[role][stamp] = self.values[role]
+            self.history[role][stamp_key(message.header.stamp)] = self.values[role]
             while len(self.history[role]) > 40:
                 self.history[role].pop(next(iter(self.history[role])))
 
@@ -115,127 +132,80 @@ class Inputs:
         self.engine.stable_since = None
         self.engine.fixed_since = None
 
+    def update_gnss(self, status, now, timeout):
+        config = self.config
+        engine = self.engine
+        fp = self.history["gnss_fix"].get(stamp_key(status.fix_stamp))
+        vp = self.history["gnss_velocity"].get(stamp_key(status.velocity_stamp))
+        if not all(item and 0 <= now - item[1] < timeout for item in (fp, vp)):
+            # ROS can deliver status ahead of the samples it refers to.
+            def nearby_stamp(role, stamp):
+                item = self.values.get(role)
+                return (item is not None and abs(seconds(stamp) - seconds(item[0].header.stamp))
+                        < config["sensor_timeout_s"])
+
+            usable = engine.gnss_usable if config["estimator_mode"] == "eskf" else engine.position_ready(now)
+            if not (usable and 0 <= now - engine.fix_at < config["sensor_timeout_s"]
+                    and nearby_stamp("gnss_fix", status.fix_stamp)
+                    and nearby_stamp("gnss_velocity", status.velocity_stamp)):
+                self.invalidate("gnss_stream_stale")
+            return
+
+        fix, fix_at = fp
+        velocity = vp[0]
+        accuracy = status.speed_accuracy_mps
+        if not math.isfinite(accuracy) or accuracy <= 0:
+            accuracy = config["velocity_accuracy_mps"] if config["velocity_accuracy_confirmed"] else None
+        if fix.status.status < 0:
+            self.invalidate("gnss_quality_or_epoch_stale")
+        elif fix.position_covariance_type == 0:
+            self.invalidate("position_uncertainty_unknown; require receiver GST or equivalent")
+        elif accuracy is None:
+            self.invalidate("velocity_accuracy_unverified; no receiver accuracy or deployment bound")
+        elif velocity.header.frame_id != "gnss_enu":
+            self.invalidate("velocity_frame_not_ENU")
+        else:
+            cov = fix.position_covariance
+            if not all(math.isfinite(cov[i]) and cov[i] > 0 for i in (0, 4)):
+                self.invalidate("invalid_gnss_measurement")
+                return
+            fixed = status.state == status.STATE_RTK_FIXED
+            engine.update_fix({
+                "latitude": fix.latitude,
+                "longitude": fix.longitude,
+                "hacc_m": math.sqrt(max(cov[0], cov[4])),
+                "valid": True,
+                "differential": True,
+                "fixed": fixed,
+                "float": not fixed,
+                "gga_quality": 4 if fixed else 5,
+                "correction_age_s": finite_or_none(status.differential_age_s),
+                "vel_e_mps": velocity.twist.linear.x,
+                "vel_n_mps": velocity.twist.linear.y,
+                "speed_accuracy_mps": accuracy,
+                "tow_ms": status.solution_epoch_ms,
+            }, fix_at)
+            self.reason = engine.reason
+
     def step(self, now):
         c = self.config
         t = max(c["sensor_timeout_s"], c["fusion"]["history_s"]) if c["estimator_mode"] == "eskf" else c["sensor_timeout_s"]
         e = self.engine
         fused = c["estimator_mode"] == "eskf"
-        fix = self.fresh("gnss_fix", now, t)
         rtk = self.fresh("rtk_status", now, t)
-        velocity = self.fresh("gnss_velocity", now, t)
-        fix_at = self.values.get("gnss_fix", (None, -math.inf))[1]
-        if rtk is not None:
-            fp = self.history["gnss_fix"].get(rtk.get("fix_stamp_s"))
-            vp = self.history["gnss_velocity"].get(
-                rtk.get("velocity", {}).get("stamp_s")
-            )
-            fix, fix_at = fp if fp and 0 <= now - fp[1] < t else (None, -math.inf)
-            velocity = vp[0] if vp and 0 <= now - vp[1] < t else None
-        if fix is None or rtk is None or velocity is None:
-            # Separate topics can deliver status before its matching position/velocity.
-            def nearby_stamp(role, stamp):
-                item = self.values.get(role)
-                return (item is not None and isinstance(stamp, (int, float))
-                        and not isinstance(stamp, bool) and math.isfinite(stamp)
-                        and abs(stamp-seconds(item[0].header.stamp)) < c["sensor_timeout_s"])
-
-            awaiting_pair = (rtk is not None
-                             and rtk.get("state") in ("RTK_FIXED", "RTK_FLOAT")
-                             and rtk.get("receiver_quality") in (4, 5)
-                             and (e.gnss_usable if c["estimator_mode"] == "eskf"
-                                  else e.position_ready(now))
-                             and nearby_stamp("gnss_fix", rtk.get("fix_stamp_s"))
-                             and nearby_stamp("gnss_velocity", rtk.get("velocity", {}).get("stamp_s"))
-                             and 0 <= now-e.fix_at < c["sensor_timeout_s"])
-            if not awaiting_pair:
-                self.invalidate("gnss_stream_stale")
+        if rtk is None:
+            self.invalidate("gnss_stream_stale")
+        elif (rtk.state not in (rtk.STATE_RTK_FIXED, rtk.STATE_RTK_FLOAT)
+              or not (rtk.fix_stamp_valid and rtk.velocity_stamp_valid
+                      and rtk.velocity_matches_fix and rtk.solution_epoch_valid)):
+            self.invalidate("gnss_quality_or_epoch_stale")
         else:
-            quality = rtk.get("receiver_quality")
-            v = rtk.get("velocity", {})
-            fresh = all(
-                isinstance(rtk.get(k), (int, float))
-                and not isinstance(rtk[k], bool)
-                and 0 <= rtk[k] + now - self.values["rtk_status"][1] < t
-                for k in ("fix_age_s", "measurement_age_s")
-            )
-            vf = v.get("age_s")
-            vfresh = (
-                v.get("fresh") is True
-                and isinstance(vf, (int, float))
-                and not isinstance(vf, bool)
-                and 0 <= vf + now - self.values["rtk_status"][1] < t
-            )
-            if (
-                not fresh
-                or not vfresh
-                or rtk.get("state") not in ("RTK_FIXED", "RTK_FLOAT")
-                or quality not in (4, 5)
-                or fix.status.status < 0
-            ):
+            elapsed = now - self.values["rtk_status"][1]
+            ages = (rtk.fix_age_s, rtk.measurement_age_s, rtk.velocity_age_s)
+            if not all(0 <= age and age + elapsed < t for age in ages):
                 self.invalidate("gnss_quality_or_epoch_stale")
-            elif fix.position_covariance_type == 0:
-                self.invalidate(
-                    "position_uncertainty_unknown; require receiver GST or equivalent"
-                )
-            elif not (
-                v.get("accuracy_source") == "UBX_NAV_PVT"
-                and isinstance(v.get("accuracy_mps"), (int, float))
-                and not isinstance(v.get("accuracy_mps"), bool)
-                and math.isfinite(v["accuracy_mps"]) and v["accuracy_mps"] > 0
-            ) and not c["velocity_accuracy_confirmed"]:
-                self.invalidate(
-                    "velocity_accuracy_unverified; receiver RMC does not report uncertainty"
-                )
-            elif velocity.header.frame_id != "gnss_enu":
-                self.invalidate("velocity_frame_not_ENU")
             else:
-                try:
-
-                    def utc(value):
-                        if not isinstance(value, str) or len(value) < 6:
-                            raise ValueError("Missing measurement UTC")
-                        h, m, s = int(value[:2]), int(value[2:4]), float(value[4:])
-                        if not 0 <= h < 24 or not 0 <= m < 60 or not 0 <= s < 61:
-                            raise ValueError("Invalid UTC")
-                        return h * 3600 + m * 60 + s
-
-                    if rtk.get("epoch_source") == "UBX_iTOW_ms":
-                        tow=rtk.get("measurement_id")
-                        if type(tow) is not int or tow!=v.get("measurement_id"):
-                            raise ValueError("Position/velocity measurement IDs differ")
-                    else:
-                        epoch = utc(rtk.get("utc_time"))
-                        if abs(epoch - utc(v.get("utc_time"))) > 0.001:
-                            raise ValueError("Position/velocity epochs differ")
-                        if self.last_epoch is not None and epoch < self.last_epoch:
-                            if self.last_epoch > 86399 and epoch < 1:
-                                self.day += 1
-                            else:
-                                raise ValueError("Receiver epoch reversed")
-                        self.last_epoch = epoch
-                        tow=round((self.day*86400+epoch)*1000)
-                    cov = fix.position_covariance
-                    if not all(math.isfinite(cov[i]) and cov[i] > 0 for i in (0, 4)):
-                        raise ValueError("Invalid covariance")
-                    p = {
-                        "latitude": fix.latitude,
-                        "longitude": fix.longitude,
-                        "hacc_m": math.sqrt(max(cov[0], cov[4])),
-                        "valid": True,
-                        "differential": True,
-                        "fixed": quality == 4,
-                        "float": quality == 5,
-                        "gga_quality": quality,
-                        "correction_age_s": rtk.get("differential_age_s"),
-                        "vel_e_mps": velocity.twist.linear.x,
-                        "vel_n_mps": velocity.twist.linear.y,
-                        "speed_accuracy_mps": v["accuracy_mps"] if v.get("accuracy_source")=="UBX_NAV_PVT" else c["velocity_accuracy_mps"],
-                        "tow_ms": tow,
-                    }
-                    e.update_fix(p, fix_at)
-                    self.reason = e.reason
-                except (ValueError, TypeError, OverflowError):
-                    self.invalidate("invalid_gnss_measurement")
+                self.update_gnss(rtk, now, t)
         imu = self.fresh("imu", now, c["imu"]["timeout_s"])
         gyro = self.fresh("gyro", now, c["imu"]["timeout_s"])
         status = self.fresh("imu_status", now, max(1.5, t))

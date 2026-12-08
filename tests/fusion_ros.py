@@ -14,6 +14,7 @@ from urllib.request import Request, urlopen
 def main():
     import rclpy
     from geometry_msgs.msg import TwistStamped, Vector3Stamped
+    from gnss.msg import GnssStatus
     from sensor_msgs.msg import Imu, NavSatFix
     from std_msgs.msg import String
     from nav_msgs.msg import Odometry
@@ -68,6 +69,7 @@ def main():
     last_status = None
     initializing_rtk_visible = False
     with tempfile.TemporaryDirectory(prefix="fusion-ros-") as directory:
+        c["run_dir"] = directory
         cfg = Path(directory) / "config.json"
         cfg.write_text(json.dumps(c))
         log = (Path(directory) / "worker.log").open("w+")
@@ -81,7 +83,7 @@ def main():
         types = {
             "gnss_fix": NavSatFix,
             "gnss_velocity": TwistStamped,
-            "rtk_status": String,
+            "rtk_status": GnssStatus,
             "imu": Imu,
             "gyro": Vector3Stamped,
             "imu_status": String,
@@ -144,7 +146,6 @@ def main():
             while time.monotonic() - start < 9.5:
                 elapsed = time.monotonic() - start
                 stamp = node.get_clock().now().to_msg()
-                ros = stamp.sec + stamp.nanosec / 1e9
 
                 def header(msg, frame="imu"):
                     msg.header.stamp = stamp
@@ -187,27 +188,25 @@ def main():
                         0.04,
                     ]
                     velocity = header(TwistStamped(), "gnss_enu")
-                    measurement = round(ros * 1000) % 604800000
-                    telemetry = {
-                        "receiver_quality": quality,
-                        "state": {4: "RTK_FIXED", 5: "RTK_FLOAT", 0: "NO_FIX"}[quality],
-                        "fix_age_s": 0.0,
-                        "measurement_age_s": 0.0,
-                        "fix_stamp_s": ros,
-                        "epoch_source": "UBX_iTOW_ms",
-                        "measurement_id": measurement,
-                        "velocity": {
-                            "fresh": True,
-                            "age_s": 0.0,
-                            "stamp_s": ros,
-                            "measurement_id": measurement,
-                            "accuracy_source": "UBX_NAV_PVT",
-                            "accuracy_mps": 0.02,
-                        },
-                    }
+                    telemetry = header(GnssStatus(
+                        state={4: GnssStatus.STATE_RTK_FIXED, 5: GnssStatus.STATE_RTK_FLOAT,
+                               0: GnssStatus.STATE_NO_FIX}[quality],
+                        receiver_quality=GnssStatus.QUALITY_UNKNOWN,
+                        satellites=GnssStatus.SATELLITES_UNKNOWN,
+                        hdop=math.nan,
+                        differential_age_s=math.nan,
+                        correction_age_s=math.nan,
+                        link_state=GnssStatus.LINK_UP,
+                        position_covariance_source=GnssStatus.COVARIANCE_SOURCE_RECEIVER,
+                        fix_stamp=stamp, fix_stamp_valid=True,
+                        velocity_stamp=stamp, velocity_stamp_valid=bool(quality),
+                        velocity_matches_fix=bool(quality),
+                        solution_epoch_ms=sequence * 100, solution_epoch_valid=True,
+                        speed_accuracy_mps=.02 if quality else math.nan,
+                    ), "gnss")
                     pubs["gnss_fix"].publish(fix)
                     pubs["gnss_velocity"].publish(velocity)
-                    pubs["rtk_status"].publish(String(data=json.dumps(telemetry)))
+                    pubs["rtk_status"].publish(telemetry)
                     pubs["imu_status"].publish(
                         String(
                             data=json.dumps(

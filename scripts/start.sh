@@ -2,7 +2,10 @@
 set -euo pipefail
 PKG="${RBNX_PACKAGE_ROOT:-$(cd "$(dirname "$0")/.." && pwd)}"
 cd "$PKG"
-set +u; source "${ROS_SETUP:-/opt/ros/${ROS_DISTRO:-humble}/setup.bash}"; set -u
+set +u
+source "${ROS_SETUP:-/opt/ros/${ROS_DISTRO:-humble}/setup.bash}"
+source "$PKG/rbnx-build/codegen/ros2_idl/install/setup.bash"
+set -u
 export PYTHONPATH="$PKG:$PKG/rbnx-build/codegen/proto_gen:$PKG/rbnx-build/codegen/robonix_mcp_types:$(rbnx path robonix-api):${PYTHONPATH:-}"
 mkdir -p rbnx-build
 exec 9>rbnx-build/bridge.lock

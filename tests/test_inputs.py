@@ -41,7 +41,7 @@ def header(now, frame="imu"):
     )
 
 
-def feed(data, t, epoch="120000.00", speed=0.0, receiver_accuracy=None):
+def feed(data, t, epoch="120000.00", speed=0.0, receiver_accuracy=None, *, epoch_ms=None):
     t = round(t, 9)
     fix = S(
         header=header(t, "gnss"),
@@ -51,18 +51,21 @@ def feed(data, t, epoch="120000.00", speed=0.0, receiver_accuracy=None):
         position_covariance_type=2,
         position_covariance=[0.01, 0, 0, 0, 0.01, 0, 0, 0, 0.04],
     )
-    rtk = {
-        "receiver_quality": 4,
-        "state": "RTK_FIXED",
-        "fix_age_s": 0.0,
-        "measurement_age_s": 0.0,
-        "utc_time": epoch,
-        "fix_stamp_s": t,
-        "velocity": {"fresh": True, "age_s": 0.0, "utc_time": epoch, "stamp_s": t},
-    }
-    if receiver_accuracy is not None:
-        rtk.update(epoch_source='UBX_iTOW_ms',measurement_id=round(t*1000))
-        rtk['velocity'].update(measurement_id=round(t*1000),accuracy_source='UBX_NAV_PVT',accuracy_mps=receiver_accuracy)
+    if epoch_ms is None:
+        epoch_ms = round(t * 1000) if receiver_accuracy is not None else round(
+            (int(epoch[:2]) * 3600 + int(epoch[2:4]) * 60 + float(epoch[4:])) * 1000
+        )
+    rtk = S(
+        header=header(t, "gnss"), STATE_RTK_FIXED=6, STATE_RTK_FLOAT=7, STATE_NO_FIX=2,
+        state=6, QUALITY_UNKNOWN=-1, receiver_quality=-1, SATELLITES_UNKNOWN=65535,
+        satellites=65535, hdop=math.nan, differential_age_s=math.nan,
+        COVARIANCE_SOURCE_RECEIVER=1, position_covariance_source=1,
+        fix_age_s=0., measurement_age_s=0., velocity_age_s=0.,
+        fix_stamp=fix.header.stamp, fix_stamp_valid=True,
+        velocity_stamp=fix.header.stamp, velocity_stamp_valid=True, velocity_matches_fix=True,
+        solution_epoch_ms=epoch_ms, solution_epoch_valid=True,
+        speed_accuracy_mps=receiver_accuracy if receiver_accuracy is not None else math.nan,
+    )
     velocity = S(header=header(t, "gnss_enu"), twist=S(linear=S(x=speed, y=0.0)))
     imu = S(
         header=header(t),
@@ -99,7 +102,8 @@ def test_legacy_waits_for_matching_topics_without_resetting_valid_fix():
     feed(d, 10.0)
     feed(d, 10.2, "120000.20")
     stable = d.engine.stable_since
-    status = dict(d.values["rtk_status"][0], fix_stamp_s=10.4)
+    status = S(**vars(d.values["rtk_status"][0]))
+    status.fix_stamp = header(10.4).stamp
     d.put("rtk_status", status, 10.21, 10.21)
     d.step(10.21)
     assert d.engine.ready(10.21)
@@ -124,6 +128,17 @@ def test_no_uncertainty_invention_or_unverified_north():
     d = Inputs(c)
     feed(d, 10.0)
     assert not d.engine.heading_ready(10.0)
+
+
+def test_mixed_receiver_epochs_are_rejected_even_with_matching_ros_stamps():
+    data = Inputs(config())
+    feed(data, 10.0)
+    feed(data, 10.2, "120000.20")
+    assert data.engine.ready(10.2)
+    data.values["rtk_status"][0].velocity_matches_fix = False
+    data.step(10.21)
+    assert data.reason == "gnss_quality_or_epoch_stale"
+    assert not data.engine.ready(10.21)
 
 
 def test_repeat_epochs_cannot_refresh_position_and_lost_angles_still_allow_measured_stop():
