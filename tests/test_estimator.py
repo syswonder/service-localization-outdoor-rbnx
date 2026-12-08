@@ -48,9 +48,9 @@ def test_receiver_velocity_integration_is_not_position_differencing():
 
 def test_day_rollover_and_frozen_status_do_not_make_new_epochs():
     data = Inputs(config())
-    feed(data, 10.0, "235959.99")
-    feed(data, 10.1, "000000.01")
-    assert data.day == 1 and data.engine.fault is None
+    feed(data, 10.0, epoch_ms=86_399_990)
+    feed(data, 10.1, epoch_ms=86_400_010)
+    assert data.engine.last_tow == 86_400_010 and data.engine.fault is None
     before = data.engine.fix_at
     data.step(10.2)
     assert data.engine.fix_at == before
@@ -61,7 +61,7 @@ def test_day_rollover_and_frozen_status_do_not_make_new_epochs():
 def test_exact_stamp_association_rejects_mixed_messages():
     data = Inputs(config())
     feed(data, 10.0)
-    data.values["rtk_status"][0]["velocity"]["stamp_s"] = 99.0
+    data.values["rtk_status"][0].velocity_stamp = header(99.).stamp
     data.step(10.1)
     assert data.reason == "gnss_stream_stale" and not data.engine.feedback_ready(10.1)
 

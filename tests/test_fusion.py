@@ -274,20 +274,20 @@ def test_scene_timers_reset_with_each_new_fixed_measurement():
 
 def test_partial_gnss_delivery_does_not_invalidate_recent_fix():
     import copy
-    from test_inputs import feed
+    from test_inputs import feed, header
     from localization_outdoor.inputs import Inputs
 
     d = Inputs(engine().config)
     feed(d, 10.0)
     stable = d.engine.stable_since
     rtk = copy.deepcopy(d.values["rtk_status"][0])
-    rtk["fix_stamp_s"] = 10.1
-    rtk["velocity"]["stamp_s"] = 10.1
+    rtk.header = header(10.1, "gnss")
+    rtk.fix_stamp = rtk.velocity_stamp = rtk.header.stamp
     d.put("rtk_status", rtk, 10.1, 10.1)
     d.step(10.1)
     assert d.engine.gnss_usable and d.engine.stable_since == stable
-    rtk["receiver_quality"] = 0
-    rtk["state"] = "NO_FIX"
+    rtk.header = header(10.11, "gnss")
+    rtk.state = rtk.STATE_NO_FIX
     d.put("rtk_status", rtk, 10.11, 10.11)
     d.step(10.11)
     assert not d.engine.gnss_usable

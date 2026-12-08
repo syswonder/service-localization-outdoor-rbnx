@@ -23,6 +23,7 @@ from geometry_msgs.msg import (
     Vector3Stamped,
 )
 from nav_msgs.msg import Odometry
+from gnss.msg import GnssStatus
 from sensor_msgs.msg import NavSatFix, Imu
 from std_msgs.msg import String
 from tf2_msgs.msg import TFMessage
@@ -76,7 +77,7 @@ class Localizer(Node):
         types = {
             "gnss_fix": NavSatFix,
             "gnss_velocity": TwistStamped,
-            "rtk_status": String,
+            "rtk_status": GnssStatus,
             "imu": Imu,
             "gyro": Vector3Stamped,
             "imu_status": String,
@@ -161,7 +162,7 @@ class Localizer(Node):
                 t.transform.rotation.x, t.transform.rotation.y, t.transform.rotation.z, t.transform.rotation.w = q
                 self.imu_tf_pub.publish(TFMessage(transforms=[t]))
                 self.imu_tf_frame = frame
-        if role in ("rtk_status", "imu_status"):
+        if role == "imu_status":
             try:
                 msg = json.loads(msg.data)
                 if not isinstance(msg, dict):
@@ -219,14 +220,19 @@ class Localizer(Node):
         capture_block = self.capture_block_reason(now, sample)
         fused = isinstance(e, FusionFeedback)
         fusion = e.diagnostics(now) if fused else None
+        rtk, at = self.inputs.values.get("rtk_status", (None, -math.inf))
+        rtk_diagnostic = self.inputs.rtk_diagnostics(now)
+        reported_speed_accuracy = (rtk is not None and rtk.velocity_stamp_valid
+                                   and math.isfinite(rtk.speed_accuracy_mps) and rtk.speed_accuracy_mps > 0)
         if fusion is not None:
-            rtk, at = self.inputs.values.get("rtk_status", ({}, -math.inf))
             age = now-at
-            fresh = 0 <= age < c["sensor_timeout_s"] and all(
-                isinstance(rtk.get(key), (int, float)) and not isinstance(rtk[key], bool)
-                and 0 <= rtk[key]+age < c["sensor_timeout_s"]
-                for key in ("fix_age_s", "measurement_age_s"))
-            fusion["rtk_grade"] = {"RTK_FIXED": "fixed", "RTK_FLOAT": "float"}.get(rtk.get("state"), "unavailable") if fresh else "unavailable"
+            fresh = rtk is not None and 0 <= age < c["sensor_timeout_s"] and all(
+                0 <= value and value + age < c["sensor_timeout_s"]
+                for value in (rtk.fix_age_s, rtk.measurement_age_s))
+            fusion["rtk_grade"] = (
+                {"RTK_FIXED": "fixed", "RTK_FLOAT": "float"}.get(rtk_diagnostic["state"], "unavailable")
+                if fresh else "unavailable"
+            )
         return {
             "status_stamp_s": self.get_clock().now().nanoseconds/1e9,
             "estimator_mode": c["estimator_mode"],
@@ -252,7 +258,7 @@ class Localizer(Node):
             },
             "grade": e.grade,
             "imu_stream": self.inputs.imu_diagnostics(now),
-            "rtk": self.inputs.rtk_diagnostics(now),
+            "rtk": rtk_diagnostic,
             "fault": ("Load an outdoor map to bind localization" if not bound else None) or e.fault
             or (None if ready else self.inputs.reason or "localization_unready"),
             "ownership_conflict": self.conflict,
@@ -289,13 +295,15 @@ class Localizer(Node):
             "feedback": {
                 "ready": e.feedback_ready(now),
                 "confirmed": c["feedback_confirmed"],
-                "source": "inertial_estimate" if fused else str(self.inputs.values.get("rtk_status", ({},0))[0].get("velocity",{}).get("source", "unknown"))+"+imu_gyro",
-                "velocity_accuracy_source": "eskf" if fused else "receiver_UBX_NAV_PVT" if self.inputs.values.get("rtk_status", ({},0))[0].get("velocity",{}).get("accuracy_source")=="UBX_NAV_PVT" else "deployment_verified_bound",
+                "source": "inertial_estimate" if fused else "gnss_primitive+imu_gyro",
+                "velocity_accuracy_source": ("eskf" if fused else "receiver_reported"
+                                             if reported_speed_accuracy else "deployment_verified_bound"
+                                             if c["velocity_accuracy_confirmed"] else "unknown"),
                 "speed_accuracy_mps": sample["velocity_accuracy_mps"] if fused and sample else e.fix.get("speed_accuracy_mps") if e.fix else None,
             },
             "position_source": "rtk_imu_eskf" if fused else "gnss_primitive",
-            "position_uncertainty_source": "eskf" if fused else self.inputs.values.get("rtk_status", ({},0))[0].get("position_covariance_source", "UNKNOWN"),
-            "velocity_source": "inertial_estimate" if fused else self.inputs.values.get("rtk_status", ({},0))[0].get("velocity",{}).get("source", "UNKNOWN"),
+            "position_uncertainty_source": "eskf" if fused else rtk_diagnostic.get("position_covariance_source", "UNKNOWN"),
+            "velocity_source": "inertial_estimate" if fused else "gnss_primitive",
             "extrinsics": {
                 "ready": c["antenna_offset_confirmed"]
                 and c["imu"]["mounting_confirmed"]
