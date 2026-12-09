@@ -58,7 +58,9 @@ def feed(data, t, epoch="120000.00", speed=0.0, receiver_accuracy=None, *, epoch
     rtk = S(
         header=header(t, "gnss"), STATE_RTK_FIXED=6, STATE_RTK_FLOAT=7, STATE_NO_FIX=2,
         state=6, QUALITY_UNKNOWN=-1, receiver_quality=-1, SATELLITES_UNKNOWN=65535,
-        satellites=65535, hdop=math.nan, differential_age_s=math.nan,
+        satellites=65535, hdop=math.nan, differential_age_s=math.nan, correction_age_s=math.nan,
+        CORRECTION_UNKNOWN=0, CORRECTION_DISABLED=1, CORRECTION_DOWN=2, CORRECTION_UP=3,
+        correction_state=3, corrections_fresh=True,
         COVARIANCE_SOURCE_RECEIVER=1, position_covariance_source=1,
         fix_age_s=0., measurement_age_s=0., velocity_age_s=0.,
         fix_stamp=fix.header.stamp, fix_stamp_valid=True,

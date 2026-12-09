@@ -76,8 +76,10 @@ class Inputs:
             'satellites': status.satellites if status.satellites != status.SATELLITES_UNKNOWN else None,
             'position_covariance_source': enum_name(
                 status, 'COVARIANCE_SOURCE_', status.position_covariance_source, 'UNKNOWN'),
+            'correction_state': enum_name(status, 'CORRECTION_', status.correction_state, 'UNKNOWN'),
+            'corrections_fresh': bool(status.corrections_fresh),
             **{key: finite_or_none(getattr(status, key)) for key in (
-                'hdop', 'differential_age_s', 'fix_age_s', 'measurement_age_s')},
+                'hdop', 'differential_age_s', 'correction_age_s', 'fix_age_s', 'measurement_age_s')},
             'horizontal_accuracy_m': accuracy,
         }
 
@@ -179,7 +181,7 @@ class Inputs:
                 "fixed": fixed,
                 "float": not fixed,
                 "gga_quality": 4 if fixed else 5,
-                "correction_age_s": finite_or_none(status.differential_age_s),
+                "correction_age_s": finite_or_none(status.correction_age_s),
                 "vel_e_mps": velocity.twist.linear.x,
                 "vel_n_mps": velocity.twist.linear.y,
                 "speed_accuracy_mps": accuracy,
